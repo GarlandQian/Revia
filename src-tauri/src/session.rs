@@ -3895,7 +3895,7 @@ impl RepoEntry {
         }
         let git = resolve_repo_git(path, command_log, manual_git, env_memory)?;
         let toplevel = git
-            .toplevel()
+            .toplevel()?
             .filter(|top| top.is_dir())
             .ok_or_else(not_repo)?;
         let worktrees = git.worktrees().unwrap_or_default();

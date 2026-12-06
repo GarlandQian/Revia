@@ -695,10 +695,14 @@ impl Git {
     }
 
     /// 目录是否是 Git 仓库（含 worktree）。
-    pub fn toplevel(&self) -> Option<PathBuf> {
-        let text = self.try_run(&["rev-parse", "--show-toplevel"])?;
-        let path = text.trim();
-        (!path.is_empty()).then(|| PathBuf::from(path))
+    pub fn toplevel(&self) -> Result<Option<PathBuf>> {
+        let output = self.with_env_vars(&[("LC_ALL", "C"), ("LANGUAGE", "C")])
+            .run(&["rev-parse", "--show-toplevel"])?;
+        if output.exit_code == 128 && output.stderr.starts_with("fatal: not a git repository") {
+            return Ok(None);
+        }
+        let path = output.into_success("rev-parse --show-toplevel")?.stdout_lossy();
+        Ok(Some(PathBuf::from(path.trim_end_matches(['\r', '\n']))))
     }
 
     /// 主仓库的 .git 目录（worktree 也会指回主仓库）。

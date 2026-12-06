@@ -8,6 +8,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { readM6Evidence } from "./fixtures/m6-evidence.mjs";
 
 const sourceRoot = new URL("../src/", import.meta.url);
 const imports = registerHooks({
@@ -58,7 +59,8 @@ const { updateNotice, pushNotice } = await import("../src/features/branches/remo
 const { PatchRows } = await import("../src/features/diff/patchRows.ts");
 const { readM6State } = await import("../src/features/m6/readState.ts");
 const { OperationBanner } = await import("../src/features/m6/OperationBanner.tsx");
-const { CloseCoordinator, CloseGuardGate, WriteGuardOrchestrator, RefreshCoordinator } = await import("../src/lib/refreshGate.ts");
+const { CloseCoordinator, CloseGuardGate, WriteGuardOrchestrator, ReviewOverlay } = await import("../src/lib/refreshGate.ts");
+const { WorktreeRefresh } = await import("../src/lib/worktreeRefresh.ts");
 const { runGuardedWrite } = await import("../src/lib/guardedWrite.ts");
 const { savedAutostashNotice, rewriteOutcomeDetail, rewriteFailureNotice } = await import("../src/features/m6/notices.ts");
 const { StatusBar } = await import("../src/components/app/Shell.tsx");
@@ -66,6 +68,17 @@ const { RowHeights } = await import("../src/features/diff/rowHeights.ts");
 imports.deregister();
 
 const fixture = process.env.REVIA_M6_ERROR_FIXTURE;
+
+// System diagnostics keep the OS language even when the application uses English.
+function assertEnglishError(text, ...errors) {
+  for (const error of errors) {
+    if (!error) continue;
+    if (error.code === "errors.error.io") text = text.replaceAll(error.params.error, "");
+    if (error.cause) errors.push(error.cause);
+    if (error.related) errors.push(...error.related);
+  }
+  assert.doesNotMatch(text, /[\u3400-\u4dbf\u4e00-\u9fff]/u);
+}
 
 test("原生菜单的生产定义中英切换，保留系统编辑角色与受保护关闭入口", () => {
   const source = readFileSync(new URL("../src/lib/nativeMenu.ts", import.meta.url), "utf8");
@@ -95,19 +108,27 @@ test("原生菜单的生产定义中英切换，保留系统编辑角色与受�
 test("生产App写门禁等待自动读取并阻止写入阶段自刷新，释放后补读", async () => {
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   const start = app.indexOf("  const refreshCoordinator = useMemo(");
-  const end = app.indexOf("\n  useEffect(() => () => refreshCoordinator.dispose()", start);
+  const end = app.indexOf("  refreshCoordinatorRef.current = refreshCoordinator;", start);
   const guardStart = app.indexOf("  const writeOrchestratorRef = useRef<");
-  const guardEnd = app.indexOf("\n  const performWrite =", guardStart);
+  const guardEnd = app.indexOf("  editBlockedRef.current =", guardStart);
   const resume = app.split("\n").find(line => line.includes("useEffect(() => refreshCoordinator.resume()"));
   assert.ok(start >= 0 && end > start && guardStart >= 0 && guardEnd > guardStart && resume);
   let reads = 0; let release; let protectedWrites = 0;
   const writing = new Set(); const firstRead = new Promise(resolve => { release = resolve; });
   const coordinator = new CloseCoordinator();
-  const context = { RefreshCoordinator, WriteGuardOrchestrator, localizedError,
+  const refreshModule = new WorktreeRefresh({
+    overlay: new ReviewOverlay(), isWriting: id => writing.has(id),
+    listChanges: async worktreeId => {
+      if (++reads === 1) await firstRead;
+      return { worktreeId, revision: reads, review: { seq: 0 }, entries: [] };
+    },
+    publishRefreshed: () => {}, onError: assert.fail,
+  });
+  refreshModule.activate("owned-fixture");
+  const context = { refreshModule, WriteGuardOrchestrator, localizedError,
     useMemo: factory => factory(), useRef: current => ({ current }), useEffect: effect => effect(),
     gateRef: { current: { current: () => ({ worktreeId: "owned-fixture" }) } },
     writingWorktreesRef: { current: writing }, writingWorktrees: writing, worktreeId: "owned-fixture",
-    readAndAccept: async () => { if (++reads === 1) await firstRead; }, setAppError: assert.fail,
     closeDriver: { canStartWrite: () => true }, closeGuardsRef: { current: { ready: true } },
     closeCoordinatorRef: { current: coordinator }, reconcileCloseRef: { current: null },
     syncExitBlocked: async blocked => { assert.equal(blocked, true); protectedWrites++; },
@@ -126,8 +147,12 @@ test("生产App写门禁等待自动读取并阻止写入阶段自刷新，释�
   await context.flow.refreshCoordinator.whenIdle(); assert.equal(reads, 2); assert.equal(coordinator.hasWriting(), false);
 });
 
-test("真实审阅同步错误在生产formatter中保留结构化原因并即时切换语言", () => {
-  const payload = JSON.parse(readFileSync(fixture + ".review-sync.json", "utf8"));
+// Directory fsync is Unix-only. A supplied Unix receipt can still be rendered on Windows.
+test("真实审阅同步错误在生产formatter中保留结构化原因并即时切换语言", {
+  skip: process.platform === "win32" && !existsSync(fixture + ".review-sync.json")
+    ? "Windows does not run the Unix directory fsync" : false,
+}, () => {
+  const payload = readM6Evidence(".review-sync.json");
   assert.equal(payload.code, "errors.review.failedSyncReviewMarksCause");
   assert.equal(payload.cause.code, "errors.error.io");
   for (const locale of ["en", "zh-CN", "en"]) {
@@ -141,7 +166,7 @@ test("真实审阅同步错误在生产formatter中保留结构化原因并即�
 });
 
 test("真实历史批次异常保留已完成失败待处理清单和双语通知", () => {
-  const cases = JSON.parse(readFileSync(fixture + ".partial-history.json", "utf8"));
+  const cases = readM6Evidence(".partial-history.json");
   assert.equal(cases.length, 4);
   for (const { outcome } of cases) {
     assert.equal(outcome.completed, false); assert.equal(resultNeedsVerification(outcome), true);
@@ -151,14 +176,14 @@ test("真实历史批次异常保留已完成失败待处理清单和双语通�
       const html = renderToStaticMarkup(React.createElement(NotificationCard, {
         notice: { id: "real-history-receipt", tone: "warning", title, detail, persistent: true }, onClose() {},
       }));
-      if (locale === "en") { assert.match(html, /Completed.*Stopped at.*Not processed yet/s); assert.doesNotMatch(html, /[\u3400-\u4dbf\u4e00-\u9fff]/u); }
+      if (locale === "en") { assert.match(html, /Completed.*Stopped at.*Not processed yet/s); assertEnglishError(html, outcome.error); }
       else assert.match(html, /已完成.*停在此提交.*尚未处理/s);
     }
   }
 });
 
 test("真实续接的回收收尾失败保留完成与跳过清单并显示双语错误", () => {
-  const cases = JSON.parse(readFileSync(fixture + ".continue-receipts.json", "utf8"));
+  const cases = readM6Evidence(".continue-receipts.json");
   assert.equal(cases.length, 4);
   for (const { outcome } of cases) {
     assert.equal(outcome.completed, false); assert.equal(resultNeedsVerification(outcome), true);
@@ -171,14 +196,14 @@ test("真实续接的回收收尾失败保留完成与跳过清单并显示双�
           title: () => formatAppError(receipt.error), detail: () => rewriteOutcomeDetail(receipt) }, onClose() {},
       }));
       for (const oid of [...receipt.applied, ...receipt.skipped]) assert.ok(html.includes(oid.slice(0, 8)));
-      if (locale === "en") { assert.match(html, /Completed:/); assert.doesNotMatch(html, /[\u3400-\u4dbf\u4e00-\u9fff]/u); }
+      if (locale === "en") { assert.match(html, /Completed:/); assertEnglishError(html, receipt.error); }
       else assert.match(html, /已完成/);
     }
   }
 });
 
 test("生产外部工具启动回调独立报告迟到的设置保存失败且归属原目标", async () => {
-  const { error, outcome } = JSON.parse(readFileSync(fixture + ".external-settings.json", "utf8"));
+  const { error, outcome } = readM6Evidence(".external-settings.json");
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   const source = ts.createSourceFile("App.tsx", app, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   let callback;
@@ -213,21 +238,21 @@ test("生产外部工具启动回调独立报告迟到的设置保存失败且�
     for (const locale of ["en", "zh-CN", "en"]) {
       setLocale(locale); const title = warning.notice.title();
       assert.ok(title.includes(error.params.error));
-      if (locale === "en") { assert.match(title, /Failed to write settings/); assert.doesNotMatch(title, /[\u3400-\u4dbf\u4e00-\u9fff]/u); }
+      if (locale === "en") assert.equal(title, "Failed to write settings: " + error.params.error);
       else assert.match(title, /写入设置失败/);
     }
   }
 });
 
 test("生产历史与续接入口在真实写后重读错误下保留回执原归属和待核对保护", async () => {
-  const readbacks = JSON.parse(readFileSync(fixture + ".history-readbacks.json", "utf8"));
-  const continuations = JSON.parse(readFileSync(fixture + ".continue-receipts.json", "utf8"));
+  const readbacks = readM6Evidence(".history-readbacks.json");
+  const continuations = readM6Evidence(".continue-receipts.json");
   assert.equal(readbacks.length, 2);
   const cases = [
     ...readbacks.map(item => ({ entry: "rewrite", result: item.outcome, readError: item.readError })),
     ...continuations.map(item => ({ entry: "operation", result: item.outcome, readError: readbacks[0].readError })),
   ];
-  const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const workStart = app.indexOf("  async function performM6Write<");
   const operationStart = app.indexOf("\n  const performOperationAction", workStart);
   const operationEnd = app.indexOf("\n  const performAutostashRestore", operationStart);
@@ -284,7 +309,7 @@ test("生产历史与续接入口在真实写后重读错误下保留回执原�
         }));
         for (const oid of oids) assert.ok(html.includes(oid.slice(0, 8)));
         if (receipt.error) assert.ok(notice.detail().includes(formatAppError(receipt.error)));
-        if (locale === "en") assert.doesNotMatch(html, /[\u3400-\u4dbf\u4e00-\u9fff]/u);
+        if (locale === "en") assertEnglishError(html, receipt.error, readError);
         else assert.match(html, /结果待核对/);
       }
     }
@@ -292,7 +317,7 @@ test("生产历史与续接入口在真实写后重读错误下保留回执原�
 });
 
 test("真实stash部分清理失败经生产App收尾保留待核对关闭保护和双语原因", async () => {
-  const cases = JSON.parse(readFileSync(fixture + ".stash-save-partial.json", "utf8"));
+  const cases = readM6Evidence(".stash-save-partial.json");
   const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
   const start = app.indexOf("  async function performM6Write<");
   const end = app.indexOf("\n  const performOperationAction", start);
@@ -327,7 +352,7 @@ test("真实stash部分清理失败经生产App收尾保留待核对关闭保护
 });
 
 test("真实原生监视失败在状态栏保留详情并即时切换同一错误的语言", () => {
-  const status = JSON.parse(readFileSync(fixture + ".watch.json", "utf8"));
+  const status = readM6Evidence(".watch.json");
   assert.equal(status.error.code, "errors.watch.unavailable");
   const props = { branch: "owned-fixture", ahead: 0, behind: 0, watchError: status.error,
     reviewed: 0, total: 0, onRefresh() {}, onOpenCommandLog() {}, autoFetchError: null };
@@ -343,7 +368,7 @@ test("真实原生监视失败在状态栏保留详情并即时切换同一错�
 });
 
 test("真实已发布引用变化拒绝载荷能在同一错误上切换中英", () => {
-  const payload = JSON.parse(readFileSync(fixture + ".publication.json", "utf8"));
+  const payload = readM6Evidence(".publication.json");
   assert.equal(payload.kind, "rejected");
   setLocale("zh-CN"); const chinese = formatAppError(payload); assert.match(chinese, /变化|确认/);
   setLocale("en"); const english = formatAppError(payload); assert.match(english, /changed|confirm/i);
@@ -420,33 +445,34 @@ test("静止统一diff的memo行即时切语言且保留缓存、回调和滚动
 });
 
 test("真实提交失败同时保留快照收尾原因并随语言呈现", () => {
-  const outcome = JSON.parse(readFileSync(fixture + ".snapshot.json", "utf8"));
+  const outcome = readM6Evidence(".snapshot.json");
   assert.equal(outcome.success, false); assert.equal(outcome.needsVerification, true);
   assert.equal(outcome.verificationNote.code, "errors.commitFlow.snapshotFinishFailed");
   assert.ok(outcome.verificationNote.cause);
   setLocale("en"); const english = formatAppError(outcome.verificationNote);
-  assert.match(english, /snapshot/i); assert.doesNotMatch(english, /[\u3400-\u4dbf\u4e00-\u9fff]/u);
+  assert.equal(english, "Failed to finish recording the snapshot; verify the result: IO error: "
+    + outcome.verificationNote.cause.params.error);
   setLocale("zh-CN"); assert.match(formatAppError(outcome.verificationNote), /快照/);
 });
 
 test("真实历史编码限制与stash部分结果保留结构化说明", () => {
-  const patchError = JSON.parse(readFileSync(fixture + ".patch.json", "utf8"));
+  const patchError = readM6Evidence(".patch.json");
   assert.equal(patchError.code, "errors.fileHistory.patchUnavailable");
-  const association = JSON.parse(readFileSync(fixture + ".association.json", "utf8"));
-  const checkout = JSON.parse(readFileSync(fixture + ".checkout.json", "utf8"));
+  const association = readM6Evidence(".association.json");
+  const checkout = readM6Evidence(".checkout.json");
   assert.equal(resultNeedsVerification({ error: checkout }), true);
   setLocale("en");
   assert.match(formatAppError(patchError), /lossless UTF-8/);
   assert.match(formatAppError(association), /not automatically restored/);
   assert.match(formatAppError(checkout), /cleanup of stash/);
   for (const payload of [patchError, association, checkout]) {
-    assert.doesNotMatch(formatAppError(payload), /[\u3400-\u4dbf\u4e00-\u9fff]/u);
+    assertEnglishError(formatAppError(payload), payload);
   }
   setLocale("zh-CN"); assert.match(formatAppError(association), /未自动恢复/);
 });
 
 test("真实stash预览保留文件列表和可切换语言的编码限制", () => {
-  const result = JSON.parse(readFileSync(fixture + ".stash-patch.json", "utf8"));
+  const result = readM6Evidence(".stash-patch.json");
   assert.equal(result.patch, ""); assert.equal(result.files.length, 1);
   assert.equal(result.patchError.code, "errors.stash.patchUnavailable");
   setLocale("en"); assert.match(formatAppError(result.patchError), /stash diff is not lossless UTF-8/);
@@ -455,7 +481,7 @@ test("真实stash预览保留文件列表和可切换语言的编码限制", () 
 
 test("真实历史准备阶段中断保留待核对原因并可切换语言", () => {
   for (const action of ["cherry-pick", "revert"]) {
-    const payload = JSON.parse(readFileSync(fixture + `.prepare-${action}.json`, "utf8"));
+    const payload = readM6Evidence(`.prepare-${action}.json`);
     assert.equal(payload.kind, "needsVerification");
     assert.equal(payload.cause.code, "errors.rewrite.stateChanged");
     assert.equal(resultNeedsVerification({ error: payload }), true);
@@ -466,7 +492,7 @@ test("真实历史准备阶段中断保留待核对原因并可切换语言", ()
 });
 
 test("真实 stash 新分支部分回执按当前语言说明并保留待核对语义", () => {
-  const result = JSON.parse(readFileSync(fixture + ".branch.json", "utf8"));
+  const result = readM6Evidence(".branch.json");
   assert.equal(result.branch, "partial-applied"); assert.equal(result.applied, false);
   assert.equal(resultNeedsVerification(result), true);
   setLocale("en"); assert.match(formatAppError(result.error), /Created and switched to branch partial-applied/);
@@ -485,7 +511,7 @@ test("stash 文件状态和无归属通知不会固定为英文或当前目标",
 });
 
 test("真实 hook 失败保留路径数据，已有错误可即时切换中英说明", () => {
-  const payload = JSON.parse(readFileSync(fixture + ".hook.json", "utf8"));
+  const payload = readM6Evidence(".hook.json");
   assert.equal(payload.related[0].code, "errors.commitFlow.hookChangedFiles");
   assert.equal(payload.related[0].params.worktree, "file.txt");
   setLocale("en");
@@ -496,7 +522,7 @@ test("真实 hook 失败保留路径数据，已有错误可即时切换中英�
 });
 
 test("关联异常独立呈现，不屏蔽真实 Git 操作；缺失 stash 禁用恢复", async () => {
-  const { operation, pending } = JSON.parse(readFileSync(fixture + ".pending.json", "utf8"));
+  const { operation, pending } = readM6Evidence(".pending.json");
   const next = await readM6State(Promise.resolve(operation), Promise.reject(pending.error));
   assert.deepEqual(next.operation, operation);
   assert.equal(next.pending, null);
@@ -527,7 +553,7 @@ test("platform shortcuts have their actual modifiers after each language switch"
 });
 
 test("real Rust related failures remain translatable and mark structured write receipts uncertain", () => {
-  const { related, nested, git } = JSON.parse(readFileSync(fixture, "utf8"));
+  const { related, nested, git } = readM6Evidence();
   assert.equal(related.related.length, 1);
   for (const locale of ["zh-CN", "en"]) {
     setLocale(locale);
@@ -541,8 +567,7 @@ test("real Rust related failures remain translatable and mark structured write r
 });
 
 test("真实 Git 失败经生产结构载荷在当前语言下渲染", () => {
-  assert.ok(fixture, "Run the real Git Rust fixture first and set REVIA_M6_ERROR_FIXTURE");
-  const { git: payload, nested } = JSON.parse(readFileSync(fixture, "utf8"));
+  const { git: payload, nested } = readM6Evidence();
   assert.equal(payload.code, "errors.fileHistory.failedReadBlame");
   assert.match(payload.params.detail, /fatal/);
   assert.match(payload.message, /读取 blame 失败/);
@@ -560,7 +585,7 @@ test("真实 Git 失败经生产结构载荷在当前语言下渲染", () => {
 
 
 test("已有提交结果通知在语言切换后重新渲染标题、嵌套错误与快照说明", () => {
-  const { nested } = JSON.parse(readFileSync(fixture, "utf8"));
+  const { nested } = readM6Evidence();
   setLocale("zh-CN");
   const notice = commitResultNotice({ worktreeId: "fixture", title: () => messages.commit.resultNeedsVerification,
     detail: () => messages.commit.resultDraftKept,
@@ -579,7 +604,7 @@ test("已有提交结果通知在语言切换后重新渲染标题、嵌套错�
 
 
 test("真实暂存区的CRLF、非法文件名与游离HEAD警告按当前语言展示", () => {
-  const { warnings } = JSON.parse(readFileSync(fixture, "utf8"));
+  const { warnings } = readM6Evidence();
   assert.ok(warnings.length >= 3);
   setLocale("en");
   for (const warning of warnings) {
@@ -594,7 +619,7 @@ test("真实暂存区的CRLF、非法文件名与游离HEAD警告按当前语言
 
 
 test("real persisted recovery error uses current language after reloading its receipt", () => {
-  const payload = JSON.parse(readFileSync(`${fixture}.recovery.json`, "utf8"));
+  const payload = readM6Evidence(".recovery.json");
   assert.ok(payload.code && payload.cause);
   setLocale("en");
   const english = formatAppError(payload);
@@ -606,7 +631,7 @@ test("real persisted recovery error uses current language after reloading its re
 
 
 test("real history errors and environment checks keep current-language presentation", async () => {
-  const { log, environment } = JSON.parse(readFileSync(fixture, "utf8"));
+  const { log, environment } = readM6Evidence();
   const pager = new LogPager({ targetId: "real-history-error", loader: async () => { throw log; } });
   pager.reset("invalid-regex"); await new Promise((resolve) => setImmediate(resolve));
   const reader = new HistoryRowsReader(async () => { throw log; });
@@ -751,7 +776,7 @@ function failedOutputListener(caught) {
 }
 
 test("生产实时输出监听失败回调保留语义和原因，同一错误能双向切语言", async () => {
-  const native = JSON.parse(readFileSync(fixture + ".watch.json", "utf8")).error;
+  const native = readM6Evidence(".watch.json").error;
   for (const initial of ["zh-CN", "en"]) {
     for (const caught of [native, new Error("native listener rejection")]) {
       setLocale(initial); const f = failedOutputListener(caught);
@@ -776,7 +801,7 @@ test("生产实时输出监听卸载后的迟到失败不再更新界面", async
 });
 
 test("成功自动stash已清关联仍从真实回执产生保存通知与固定查看动作", () => {
-  const result = JSON.parse(readFileSync(fixture + ".autostash-removed.json", "utf8"));
+  const result = readM6Evidence(".autostash-removed.json");
   assert.ok(result.restored && result.removed); let opened;
   const action = { label: () => messages.operation.viewStash, run: () => { opened = result.link.stashOid; } };
   const notice = savedAutostashNotice(result.link, action, result.removed);

@@ -120,7 +120,7 @@ function deferred() {
 }
 
 function loadUpdateSettings() {
-  const app = fs.readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const app = fs.readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const marker = "  const updateSettings = useCallback(";
   const endMarker = "\n\n  // 设置对话框关闭时会被卸载；AI 控制器与写入队列必须留在 App。";
   const start = app.indexOf(marker);

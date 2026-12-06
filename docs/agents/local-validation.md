@@ -11,6 +11,28 @@
 5. 平台拦截时保留当前提交、已有改动、通知和可用错误标识，停止该被拒请求并核对真实范围；没有服务端规则详情就明确原因未确认。按可用 `/feedback` 或官方支持途径报告疑似误判，提交日志前移除凭据和无关个人数据。保持平台防护，不通过编码、改名、换账号/模型或重复同一被拒请求规避检查；正常工程任务在允许范围内继续。
 6. Q97编译验收推送仅用现有SSH origin，正常推送`m2`。SSH失败保留错误并处理原渠道，不切HTTPS，不改用户凭据或持久Git配置（用户2026-10-24明确要求）。
 
+## M6 真实 Git 夹具与前端测试
+
+`test-m6-i18n.mjs` 和 `test-m6-file-history.mjs` 会读取 Rust 集成测试导出的 Git 回执。先在仓库根目录为这次运行分配临时目录，再在同一终端运行 Rust 和 Node。Windows PowerShell 中可以使用以下命令。
+
+```powershell
+$fixtureDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("revia-m6-" + [guid]::NewGuid().ToString("N")))
+$env:REVIA_M6_ERROR_FIXTURE = Join-Path $fixtureDir.FullName "evidence"
+cargo test --locked --manifest-path src-tauri/Cargo.toml --test m6_flows --test commit_flow --test review_marks
+if ($LASTEXITCODE -eq 0) { node --test tools/test-m6-file-history.mjs tools/test-m6-i18n.mjs }
+```
+
+macOS 在 shell 中运行以下命令。
+
+```sh
+fixture_dir=$(mktemp -d)
+export REVIA_M6_ERROR_FIXTURE="$fixture_dir/evidence"
+cargo test --locked --manifest-path src-tauri/Cargo.toml --test m6_flows --test commit_flow --test review_marks &&
+  node --test tools/test-m6-file-history.mjs tools/test-m6-i18n.mjs
+```
+
+导出完成后，同一终端中的 `node --test tools/test-*.mjs` 可复用这些回执。Windows 的本地运行会跳过仅 Unix 实现的目录 fsync 故障场景。若使用 Unix 导出的完整回执，Windows 也会运行该场景的前端断言。
+
 ## 完成条件
 
 每项结论都能对应固定源码、生产入口和实际可观察结果；普通模式与测量模式分开，实施方报告与规划方验收分开。必要的路径、并发和数据完整性回归不能为了减少提示而省略。范围清楚只能减少歧义，不保证平台永不误判。

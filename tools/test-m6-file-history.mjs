@@ -4,6 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readM6Evidence } from "./fixtures/m6-evidence.mjs";
 
 function historyFixture(revision = "a".repeat(40)) {
   const slots = []; let cursor = 0; let effects = []; let tree; let disposed = false;
@@ -188,7 +189,7 @@ for (const [key, value] of [["worktreeId", "other-worktree"], ["path", "other-fi
 
 test("同OID不同历史路径逐行选中、刷新保留和blame使用被点击的文件", async () => {
   const f = historyFixture();
-  const real = JSON.parse(fs.readFileSync(process.env.REVIA_M6_ERROR_FIXTURE + ".history-collision.json", "utf8"));
+  const real = readM6Evidence(".history-collision.json");
   const roots = real.page.entries.filter(entry => entry.status === "A");
   assert.equal(roots.length, 2); assert.equal(roots[0].oid, roots[1].oid);
   const patchFor = entry => {
@@ -211,7 +212,7 @@ test("同OID不同历史路径逐行选中、刷新保留和blame使用被点击
 });
 
 function pendingBlameFixture() {
-  const real = JSON.parse(fs.readFileSync(process.env.REVIA_M6_ERROR_FIXTURE + ".blame-options.json", "utf8"));
+  const real = readM6Evidence(".blame-options.json");
   const f = historyFixture(real.revision); const pending = [];
   Object.assign(f.page, real.history);
   const resultFor = request => {

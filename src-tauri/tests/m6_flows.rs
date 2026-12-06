@@ -1171,9 +1171,12 @@ fn error_payload_from_real_git_stays_structured_for_english_presentation() {
             .cause_payload(payload.clone()).related(&error);
         let nested = revia_lib::error::AppError::coded(revia_lib::error::ErrorKind::NeedsVerification,
             "errors.recovery.writeResultNeedsVerification", "操作可能已执行，结果待核对：{cause}", &[]).cause(error);
-        f.write("docs/CON.txt", b"warning\r\n");
-        f.git(&["add", "docs/CON.txt"]);
         f.git(&["checkout", "--detach", "--quiet"]);
+        // Exercise a filename imported from another platform without creating a Windows device.
+        f.write("warning.txt", b"warning\r\n");
+        let blob = String::from_utf8(f.git(&["hash-object", "-w", "--no-filters", "warning.txt"])).unwrap();
+        f.git(&["-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo",
+            &format!("100644,{},docs/CON.txt", blob.trim())]);
         let warnings = revia_lib::commit_warnings::collect(&session.git,
             &revia_lib::commit_warnings::WarningOptions::default()).unwrap();
         assert!(warnings.len() >= 3, "expected actual staged CRLF, filename and detached warnings: {warnings:?}");
@@ -2806,7 +2809,6 @@ fn multi_commit_selection_survives_continue_skip_abort_and_restart() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn multi_history_failure_without_native_stop_keeps_partial_receipts() {
     let mut cases = Vec::new();
@@ -2870,7 +2872,6 @@ fn multi_history_failure_without_native_stop_keeps_partial_receipts() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn multi_history_continuation_recovery_failure_keeps_completed_selection() {
     let mut cases = Vec::new();
@@ -2900,8 +2901,14 @@ fn multi_history_continuation_recovery_failure_keeps_completed_selection() {
                 f.write("file", if revert { b"base\n" } else { b"source\n" }); f.git(&["add", "file"]);
             }
             let source = if action == OperationAction::Continue { "operationContinue" } else { "operationSkip" };
-            install_m6_hook(&f, "post-commit", &format!(
-                "#!/bin/sh\nfor entry in \"$REVIA_TEST_DATA\"/recovery/record-*; do\n if [ -f \"$entry/saved.json\" ] && grep -q '\"source\":\"{source}\"' \"$entry/saved.json\"; then mkdir -p \"$entry/outcome.pending\"; fi\ndone\n"));
+            install_m6_hook(&f, "post-commit", &format!(r#"#!/bin/sh
+cd "$REVIA_TEST_DATA" || exit 1
+for entry in recovery/record-*; do
+    if [ -f "$entry/saved.json" ] && grep -q '"source":"{source}"' "$entry/saved.json"; then
+        mkdir -p "$entry/outcome.pending"
+    fi
+done
+"#));
             let state = operation_flow::state(&session, &f.data()).unwrap().unwrap();
             let request = OperationActionRequest { kind: state.kind, action,
                 metadata_version: state.metadata_version, expected_state: state.confirmation_state };
@@ -3608,13 +3615,11 @@ fn external_diff_accepts_a_deleted_historical_path_without_a_current_file() {
     }, None).unwrap(); assert_eq!(outcome.exit_code, Some(0)); assert!(!f.repo.join("中文 deleted.txt").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn stash_branch_switch_partial_failure_retains_known_boundary_and_uncertainty() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(); f.write("file", b"base\n"); f.commit_all("base"); f.write("file", b"saved\n"); f.git(&["stash", "push", "-m", "saved"]);
-    let oid = f.oid("refs/stash"); let hook = f.repo.join(".git/hooks/post-checkout");
-    fs::write(&hook, b"#!/bin/sh\ngit stash drop --quiet stash@{0}\n").unwrap(); fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let oid = f.oid("refs/stash");
+    install_m6_hook(&f, "post-checkout", "#!/bin/sh\ngit stash drop --quiet stash@{0}\n");
     let session = f.session(); let result = stash::apply(&session, &f.recovery(), &f.archives(), &StashApplyRequest { entry_key: None,
         oid: oid.clone(), restore_index: false, delete_after: false, new_branch: Some("partial-applied".into()), expected_state: stash::preflight(&session, Some(&oid)).unwrap(),
     }).unwrap();
@@ -3826,11 +3831,14 @@ fn file_history_invalid_content_has_a_readonly_reason_and_valid_truncation_is_lo
     assert!(!result.patch.contains('\u{fffd}')); assert!(result.patch.len() <= 2 * 1024 * 1024);
 }
 
-#[cfg(unix)]
 fn install_m6_hook(f: &Fixture, name: &str, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let path = f.repo.join(".git/hooks").join(name);
-    fs::write(&path, text).unwrap(); fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(&path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
 
 #[test]
@@ -3875,7 +3883,6 @@ fn smart_checkout_coordinates_with_m6_stash_writes_and_archives_only_its_own_ent
 }
 
 #[test]
-#[cfg(unix)]
 fn smart_checkout_ignores_an_external_terminal_stash_and_reports_cleanup_failure() {
     use revia_lib::remote_ops::{self, CheckoutTarget, CheckoutStrategy, CheckoutResult};
     let mut f = Fixture::new();
@@ -3911,7 +3918,6 @@ fn smart_checkout_ignores_an_external_terminal_stash_and_reports_cleanup_failure
 }
 
 #[test]
-#[cfg(unix)]
 fn failed_commit_keeps_the_structured_snapshot_receipt_failure() {
     use revia_lib::commit_flow::CommitOptions;
     let mut f = Fixture::new(); f.write("file.txt", b"base\n"); f.commit_all("base");
@@ -3934,7 +3940,6 @@ fn failed_commit_keeps_the_structured_snapshot_receipt_failure() {
 }
 
 #[test]
-#[cfg(unix)]
 fn autostash_association_receipt_failure_does_not_restore_without_protection() {
     let mut f = Fixture::new(); f.write("file", b"base\n"); f.commit_all("base"); f.write("file", b"saved local\n");
     f.vars.insert("REVIA_TEST_DATA".into(), f.data().display().to_string());
@@ -4020,7 +4025,6 @@ fn stash_patch_encoding_is_explicit_for_both_comparisons_and_truncates_on_charac
 }
 
 #[test]
-#[cfg(unix)]
 fn history_selection_does_not_reconfirm_ignored_files_created_during_autostash() {
     for action in ["cherry-pick", "revert"] {
         let mut f = Fixture::new();

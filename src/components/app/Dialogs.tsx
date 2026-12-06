@@ -6,6 +6,8 @@
 import { useRef, type ReactNode } from "react";
 import type { ChangesKind } from "@/types/bindings/ChangesKind";
 import type { CommitWarning } from "@/types/bindings/CommitWarning";
+import type { AppErrorPayload } from "@/types/bindings/AppErrorPayload";
+import { formatAppError } from "@/lib/error";
 import { messages, t } from "@/lib/i18n/index";
 import { commitWarningText } from "@/lib/i18n/text";
 import { AppIcon } from "@/components/ui/app-icon";
@@ -134,6 +136,7 @@ export function DiscardDialog({
  */
 export function CloseRequestDialog({
   intent,
+  failure,
   writing,
   pending,
   onWait,
@@ -141,6 +144,7 @@ export function CloseRequestDialog({
   onPendingReviewed,
 }: {
   intent: "close" | "exit" | "installUpdate" | "restartUpdate";
+  failure: AppErrorPayload | null;
   writing: string[];
   pending: string[];
   onWait: () => void;
@@ -148,6 +152,17 @@ export function CloseRequestDialog({
   onPendingReviewed: () => void;
 }) {
   const hasPending = pending.length > 0;
+  if (failure && !hasPending && writing.length === 0) {
+    return (
+      <Modal title={intent === "exit" ? t("nativeMenu.quit") : t("nativeMenu.closeWindow")} onClose={onStay} width={460}>
+        <p role="alert" className="break-words text-destructive">{formatAppError(failure)}</p>
+        <div className="mt-5 flex justify-end gap-2">
+          <button type="button" autoFocus className="rounded-[4px] border border-[var(--border-strong)] px-3 py-1" onClick={onStay}>{messages.close.pendingStay}</button>
+          <button type="button" className="rounded-[4px] bg-primary px-3 py-1 text-primary-foreground" onClick={onWait}>{t("log.retry")}</button>
+        </div>
+      </Modal>
+    );
+  }
   return (
     <Modal title={intent === "installUpdate" || intent === "restartUpdate" ? t("update.lifecycleTitle") : hasPending ? messages.close.pendingTitle : messages.close.title} onClose={onStay} width={460}>
       <div className="space-y-3 text-[12.5px]">

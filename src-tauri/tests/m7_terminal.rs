@@ -133,6 +133,24 @@ fn pty_round_trip_resize_and_close() {
     assert!(!manager.has_running("wt-1"), "关闭后该 worktree 不应有运行中的终端");
 }
 
+#[cfg(windows)]
+#[test]
+fn closing_a_running_windows_terminal_removes_the_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let worktree = temp.path().join("中文 worktree");
+    let home = temp.path().join("home");
+    fs::create_dir(&worktree).unwrap();
+    fs::create_dir(&home).unwrap();
+    let app = tauri::test::mock_builder()
+        .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+    let manager = TerminalManager::new();
+    let env = shell_env(&home, &worktree);
+    let session = manager.open(app.handle(), "windows", &worktree, &env, None, 24, 80).unwrap();
+    assert!(manager.has_running("windows"));
+    manager.close(session.session_id).unwrap();
+    assert!(manager.list().is_empty());
+}
+
 /// 两个 worktree 的会话互相独立：关掉一个不影响另一个。
 #[cfg(unix)]
 #[test]

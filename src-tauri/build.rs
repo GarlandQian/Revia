@@ -1,17 +1,20 @@
 fn main() {
-    tauri_build::build();
-
-    // Tauri embeds Common Controls v6 in the app binary; mock-runtime integration
-    // tests need the same activation context (tauri-apps/tauri#13419).
-    // Note: `cargo:rustc-link-arg-tests` only applies to integration tests (`tests/*.rs`),
-    // not `--lib` unit tests, so `tauri::test::mock_builder()` must stay in `tests/*.rs`.
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows"
         && std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default() == "msvc"
     {
+        // TaskDialogIndirect is imported when the executable loads, including
+        // the libtest harness. Embed Common Controls v6 in every executable.
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/windows-test.manifest");
+            .join("windows-app.manifest");
         println!("cargo:rerun-if-changed={}", manifest.display());
-        println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg-tests=/MANIFESTINPUT:{}", manifest.display());
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        // Preserve the app's existing execution-level settings.
+        println!("cargo:rustc-link-arg=/MANIFESTUAC:NO");
+        println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+        let attributes = tauri_build::Attributes::new()
+            .windows_attributes(tauri_build::WindowsAttributes::new_without_app_manifest());
+        tauri_build::try_build(attributes).expect("failed to build Windows application resources");
+    } else {
+        tauri_build::build();
     }
 }

@@ -116,12 +116,14 @@ impl Fixture {
             options, "operation".into(), Arc::new(|_| {}))
     }
 
-    #[cfg(unix)]
     fn hook(&self, name: &str, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let path = self.repo.join(".git/hooks").join(name);
         fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     fn draft(&self, options: &CommitOptions, revision: &str) -> CommitDraft {
@@ -260,7 +262,6 @@ fn snapshot_storage_failure_blocks_git_start() {
     assert_eq!(fs::read(fixture.repo.join("file.txt")).unwrap(), b"complete working copy\n");
 }
 
-#[cfg(unix)]
 #[test]
 fn failed_hook_records_real_after_and_snapshot_restores_only_the_working_copy() {
     let fixture = Fixture::new();

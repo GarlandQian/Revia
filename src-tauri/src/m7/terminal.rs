@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::{AppError, ErrorKind, Result};
+use crate::platform::terminal_process::TerminalProcess;
 
 /// 每个终端保留的输出上限（字符）；超出后从头部丢弃。
 const SCROLLBACK_CHARS: usize = 200 * 1024;
@@ -141,7 +142,7 @@ struct TerminalHandle {
     buffer: Arc<Mutex<Scrollback>>,
     exited: Arc<AtomicBool>,
     exit_code: Arc<Mutex<Option<i32>>>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+    process: TerminalProcess,
 }
 
 /// 所有终端会话（进程内）。
@@ -238,15 +239,6 @@ impl TerminalManager {
             command.arg("-l");
         }
 
-        let child = pair.slave.spawn_command(command).map_err(|error| {
-            AppError::coded(
-                ErrorKind::Environment,
-                "errors.m7.terminalSpawnFailed",
-                "启动终端进程失败：{error}",
-                &[("error", error.to_string())],
-            )
-        })?;
-        drop(pair.slave);
         let reader = pair.master.try_clone_reader().map_err(|error| {
             AppError::coded(
                 ErrorKind::Environment,
@@ -264,6 +256,20 @@ impl TerminalManager {
             )
         })?;
 
+        let mut child = pair.slave.spawn_command(command).map_err(|error| {
+            AppError::coded(
+                ErrorKind::Environment,
+                "errors.m7.terminalSpawnFailed",
+                "启动终端进程失败：{error}",
+                &[("error", error.to_string())],
+            )
+        })?;
+        drop(pair.slave);
+        let process = TerminalProcess::new(child.as_ref()).map_err(|error| {
+            // A failed open must not leave a running shell without a session.
+            let _ = child.kill();
+            AppError::from(error)
+        })?;
         let session_id = self.counter.fetch_add(1, Ordering::Relaxed);
         let buffer = Arc::new(Mutex::new(Scrollback {
             text: String::new(),
@@ -286,13 +292,11 @@ impl TerminalManager {
             exit_code: None,
         };
 
-        let killer = child.clone_killer();
         spawn_reader(
             app.clone(),
             session_id,
             reader,
             Arc::clone(&buffer),
-            Arc::clone(&exited),
         );
         spawn_waiter(
             app.clone(),
@@ -312,7 +316,7 @@ impl TerminalManager {
                 buffer,
                 exited,
                 exit_code,
-                killer,
+                process,
             },
         );
         Ok(info)
@@ -398,7 +402,7 @@ impl TerminalManager {
         let handle = sessions.get_mut(&session_id).ok_or_else(unknown_session)?;
         // kill失败时保留原句柄与页签，由用户核对/重试，不能返回假成功。
         if !handle.exited.load(Ordering::Relaxed) {
-            handle.killer.kill().map_err(|error| AppError::coded(
+            handle.process.terminate().map_err(|error| AppError::coded(
                 ErrorKind::Environment, "errors.m7.terminalCloseFailed",
                 "结束终端进程失败：{cause}", &[],
             ).cause(error.into()))?;
@@ -521,7 +525,6 @@ fn spawn_reader<R: tauri::Runtime>(
     session_id: u64,
     mut reader: Box<dyn Read + Send>,
     buffer: Arc<Mutex<Scrollback>>,
-    exited: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
         let mut pending: Vec<u8> = Vec::new();
@@ -559,7 +562,6 @@ fn spawn_reader<R: tauri::Runtime>(
             emit_output(&app, session_id, &text);
             push_buffer(&buffer, &text);
         }
-        exited.store(true, Ordering::Relaxed);
     });
 }
 

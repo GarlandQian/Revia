@@ -10,6 +10,7 @@ mod browser;
 pub use browser::{open_github_device_page, open_url};
 
 pub(crate) mod output_pipe;
+pub(crate) mod terminal_process;
 pub mod system;
 
 use std::fs;

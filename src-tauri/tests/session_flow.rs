@@ -17,6 +17,21 @@ fn fixture() -> Option<PathBuf> {
 }
 
 #[test]
+fn repository_probe_distinguishes_missing_repository_from_ownership_refusal() {
+    use revia_lib::{git::Git, shell::ShellEnv};
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("empty.gitconfig");
+    std::fs::write(&config, "").unwrap();
+    let git = Git::new(temp.path(), &ShellEnv::minimal(temp.path()), Arc::new(CommandLog::default())).unwrap()
+        .with_env_vars(&[("GIT_CONFIG_GLOBAL", config.to_str().unwrap()), ("GIT_CONFIG_NOSYSTEM", "1")]);
+    assert!(git.toplevel().unwrap().is_none());
+    git.run_ok(&["init"], "init").unwrap();
+    assert!(git.toplevel().unwrap().unwrap().is_dir());
+    let refusal = git.with_env_vars(&[("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")]).toplevel().unwrap_err();
+    assert!(refusal.message.contains("dubious ownership"), "{refusal:?}");
+}
+
+#[test]
 fn open_session_and_read_rows() {
     let Some(path) = fixture() else {
         eprintln!("跳过：没有 fixture 仓库");

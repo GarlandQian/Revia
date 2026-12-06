@@ -1781,6 +1781,7 @@ export function App() {
   // 运行态由App级TerminalSessions持有，隐藏面板不解除退出保护。
   /** 当前需要用户选择的关闭/退出请求（`null` 表示没有）。 */
   const [closeRequest, setCloseRequest] = useState<CloseDecision | null>(null);
+  const closeFailureRef = useRef<AppErrorPayload | null>(null);
   /** 当前询问对应的原动作（close / exit）：由 reconcile 从被保留的原请求写入。 */
   const closeIntentRef = useRef<CloseIntent>("close");
   /**
@@ -1878,7 +1879,11 @@ export function App() {
       }),
       onError: (caught) => {
         updateLifecycleRef.current?.reject(caught); updateLifecycleRef.current = null;
-        editSessions.setClosing(false); terminalSessions.cancelShutdown(); setAppError(toAppError(caught), null);
+        // 关闭或退出失败后，驱动保留原请求，重试仍需已确认的终端清单。
+        // 取消更新、留在应用等回到 idle 的路径由 onSettled 释放。
+        const failure = toAppError(caught);
+        closeFailureRef.current = failure;
+        setAppError(failure, null);
       },
       onAsk: (intent, writing, pending) => {
         closeIntentRef.current = intent;
@@ -1887,6 +1892,7 @@ export function App() {
         );
       },
       onSettled: () => {
+        closeFailureRef.current = null;
         setCloseRequest(null);
         if (closeDriverRef.current?.currentPhase() === "idle") {
           editSessions.setClosing(false); terminalSessions.cancelShutdown();
@@ -4105,11 +4111,13 @@ export function App() {
         if (previousKind) document.documentElement.dataset.kind = previousKind;
         // M7 命令通路（任务 02–04、09、11）：走真实 IPC，确认 Rust 侧能返回而不 panic。
         const m7Probe: Record<string, unknown> = {};
+        let probesPassed = true;
         const attempt = async (name: string, work: () => Promise<unknown>) => {
           try {
             m7Probe[name] = await work();
           } catch (error) {
-            m7Probe[name] = { error: String(error) };
+            probesPassed = false;
+            m7Probe[name] = { error: getErrorMessage(error) };
           }
         };
         await attempt("importedThemes", async () => (await m7.listImportedThemes()).length);
@@ -4139,7 +4147,7 @@ export function App() {
         });
         report.m7 = m7Probe;
         report.ui = ui;
-        report.ok = true;
+        report.ok = probesPassed;
       } catch (caught) {
         report.ok = false;
         report.error = getErrorMessage(caught);
@@ -5981,6 +5989,7 @@ export function App() {
         {closeRequest && closeRequest.action !== "proceed" ? (
           <CloseRequestDialog
             intent={closeIntentRef.current}
+            failure={closeFailureRef.current}
             writing={closeRequest.writing}
             pending={"pending" in closeRequest ? closeRequest.pending : []}
             onWait={() => applyEffect(closeDriver.handleChoice("wait"))}
@@ -6780,6 +6789,7 @@ export function App() {
       {closeRequest && closeRequest.action !== "proceed" ? (
         <CloseRequestDialog
           intent={closeIntentRef.current}
+          failure={closeFailureRef.current}
           writing={closeRequest.writing}
           pending={"pending" in closeRequest ? closeRequest.pending : []}
           onWait={() => applyEffect(closeDriver.handleChoice("wait"))}
